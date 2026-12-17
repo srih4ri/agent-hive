@@ -78,10 +78,14 @@ Or use the skills directly:
 | `/hive-ask backend <question>` | Ask and wait for a reply |
 | `/hive-post <finding>` | Share a finding on the bulletin board |
 | `/hive-spawn <sub-topic>` | Start a peer session in a new zellij tab from a written brief |
+| `/checkpoint` | Save verified progress, pending decisions and watcher details in the assignment notes |
+| `/after-reboot` | Reconnect a restored peer and verify outstanding work against its checkpoint |
 | `/hive-check` | Check for new messages |
 | `/hive-disconnect` | Disconnect this session |
 
 In Codex, use `$` instead of `/`, for example `$hive-status`.
+
+Newly spawned Claude peers keep their launch records under `~/.claude-hive/peer-launches/`. Zellij does not yet restore peers through the launcher on its own (see #5). After a restart, open a shell in the peer's tab and run `~/.claude/skills/hive-spawn/scripts/hive-peer run <assignment.json>` with the matching record. Run `/after-reboot` to reconcile outstanding work. For a peer spawned before these records existed, open `claude --resume` in its original working directory and select the conversation.
 
 ## Watch and reply
 

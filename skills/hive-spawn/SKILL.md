@@ -21,12 +21,14 @@ A peer is a full Claude Code session the user can watch and steer in its own tab
 4. **Open the tab and start the peer.** Note the currently focused tab first, because `new-tab` moves focus:
 
    ```bash
+   launcher="$HOME/.claude/skills/hive-spawn/scripts/hive-peer"
+   record=$("$launcher" prepare --peer "$peer" --parent "$parent" --cwd "$dir" --brief "$brief") || exit 1
    prev=$(zellij action list-tabs --json | python3 -c 'import json,sys; print(next(t["name"] for t in json.load(sys.stdin) if t["active"]))')
-   zellij action new-tab --name <peer> --cwd <dir> -- claude "Run /hive-connect (name: <peer>). Then read <common brief, if any> and <brief> and carry out the brief exactly. Report to <your name> over the hive."
+   zellij action new-tab --name "$peer" --cwd "$dir" -- "$launcher" run "$record"
    zellij action go-to-tab-name "$prev"
    ```
 
-   `<dir>` is the directory the brief's relative paths resolve from, normally this session's working directory. Keep the prompt on one line with no quotes, backticks or `$` inside it. Repeat a critical limit from the brief in the prompt when there is one (e.g. `dry run only, never APPLY`).
+   Set the variables to the peer name, your Hive name, working directory and absolute brief path first. Pass `--common "$common"` to `prepare` when a shared brief exists. Locate the launcher beside this skill if using a project-only installation. Keep the assignment record path for recovery. Zellij can rerun the same launcher after a crash to resume the recorded Claude conversation.
 5. **Tell the user** in one line: the peer name, the brief's path, and that it reports back over the hive. Then carry on with your own work; do not wait or poll. The peer's report arrives as a `<hive-message from="<peer>">` block.
 
-If `$ZELLIJ` is unset, this session is not inside zellij: write the brief, then give the user the `claude "..."` command to run in a terminal of their own.
+If `$ZELLIJ` is unset, prepare the same record and give the user the quoted launcher command with `run` and the record path to execute in their own terminal.

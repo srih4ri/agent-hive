@@ -157,6 +157,18 @@ breaking one is usually silent.
   pruned agent reconnects under its old name. The threshold may not drop below
   `PEER_STALE_SECONDS`, or live sessions between heartbeats would be pruned.
 
+### Peer resurrection
+
+`hive-peer run <assignment.json>` marks the first attempt before starting
+Claude and subsequent invocations request the recorded UUID, including when
+the first attempt was interrupted before Claude saved a transcript.
+
+Zellij does not yet restore peers through the launcher automatically: see
+issue #5. Do not run an interpreter from zellij's
+`post_command_discovery_hook`. Zellij calls it once per discovered process,
+synchronously on the thread that also creates tabs, so a ~20 ms hook stalled
+`NewTab` for tens of seconds.
+
 ### Host and OS specifics
 
 - **Parsing `/proc/<pid>/stat`:** field 2 (`comm`) is parenthesised and may
