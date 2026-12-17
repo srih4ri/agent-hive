@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Prepare a peer assignment or open its recorded Claude session."""
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    prepare = commands.add_parser("prepare")
+    for field in ("peer", "parent", "cwd", "brief"):
+        prepare.add_argument("--" + field, required=True)
+    prepare.add_argument("--common")
+    run = commands.add_parser("run")
+    run.add_argument("record", type=Path)
+    args = parser.parse_args()
+    if args.action == "prepare":
+        cwd = Path(args.cwd).resolve(strict=True)
+        brief = Path(args.brief).resolve(strict=True)
+        common = Path(args.common).resolve(strict=True) if args.common else None
+        if not cwd.is_dir() or not brief.is_file() or (common and not common.is_file()):
+            parser.error("expected a working directory and brief files")
+        session = str(uuid.uuid4())
+        directory = Path.home() / ".claude-hive" / "peer-launches" / session
+        directory.mkdir(mode=0o700, parents=True)
+        record = directory / "assignment.json"
+        record.write_text(json.dumps(dict(session=session, peer=args.peer, parent=args.parent,
+                                          cwd=str(cwd), brief=str(brief),
+                                          common=str(common) if common else None)) + "\n")
+        print(record)
+        return 0
+    data = json.loads(args.record.read_text())
+    os.chdir(data["cwd"])
+    claude = shutil.which("claude")
+    if not claude:
+        parser.error("claude is missing from PATH")
+    with args.record.open() as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("this peer launcher is already running")
+        started = args.record.with_name("started")
+        if started.exists():
+            command = [claude, "--resume", data["session"]]
+        else:
+            briefs = " and ".join(filter(None, (data["common"], data["brief"])))
+            prompt = (f"Run /hive-connect (name: {data['peer']}). Read {briefs} and carry "
+                      f"out the brief exactly. Report to {data['parent']} over the hive.")
+            command = [claude, "--session-id", data["session"], "--name", data["peer"], prompt]
+        started.touch(exist_ok=True)
+        result = subprocess.run(command)
+        if result.returncode:
+            print(f"Recovery: open Claude in {data['cwd']} and read {data['brief']} "
+                  "with /resume-topic if the transcript is unavailable.", file=sys.stderr)
+        return result.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
