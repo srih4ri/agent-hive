@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import plistlib
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 install_claude = importlib.import_module("install_claude")
 setup = importlib.import_module("setup")
+install_tunnel = importlib.import_module("install_tunnel")
 
 
 @pytest.fixture
@@ -33,6 +35,10 @@ def matrix_dir(tmp_path, monkeypatch):
     d = tmp_path / "matrix"
     (d / "accounts").mkdir(parents=True)
     monkeypatch.setattr(setup, "MATRIX_DIR", d)
+    monkeypatch.setattr(setup, "CONFIG_FILE", d / "continuwuity.toml")
+    monkeypatch.setattr(setup, "TOKEN_FILE", d / "registration_token")
+    monkeypatch.setattr(setup, "CLIENT_MARKER", d / "client-only")
+    monkeypatch.setattr(setup, "_failed", False)
     return d
 
 
@@ -99,6 +105,14 @@ def test_install_skills_replaces_a_stale_link(claude_home, tmp_path):
     assert install_claude.skills_linked() < 7
     assert "hive-connect" in install_claude.install_skills()
     assert stale.resolve() == (install_claude.REPO_ROOT / "skills" / "hive-connect")
+
+
+def test_install_skills_keeps_a_customised_copy(claude_home):
+    own = install_claude.USER_SKILLS / "hive-spawn"
+    own.mkdir(parents=True)
+    (own / "SKILL.md").write_text("mine")
+    assert "hive-spawn" not in install_claude.install_skills()
+    assert (own / "SKILL.md").read_text() == "mine"
 
 
 def test_mcp_status_reads_claude_config(claude_home):
@@ -169,3 +183,70 @@ def test_generated_homeserver_config_is_closed_by_default():
     assert 'server_name = "hive.local"' in config
     assert "allow_federation = false" in config
     assert 'registration_token = "deadbeef"' in config
+
+
+@pytest.fixture
+def no_docker(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"docker called: {args}")
+    monkeypatch.setattr(setup, "docker", refuse)
+
+
+def test_client_setup_never_touches_docker_and_is_remembered(
+        claude_home, matrix_dir, no_docker, monkeypatch):
+    monkeypatch.setattr(setup, "homeserver_responds", lambda *a, **k: True)
+    monkeypatch.setattr(setup, "container_state", lambda name: None)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(setup, "step_mcp", lambda check: None)
+    monkeypatch.setenv("HIVE_HUMAN_MXID", "@me:hive.local")
+    setup.TOKEN_FILE.write_text("deadbeef")
+
+    monkeypatch.setattr(sys, "argv", ["setup.py", "--client"])
+    assert setup.main() == 0
+    assert setup.CLIENT_MARKER.exists()
+    assert not setup.CONFIG_FILE.exists()
+
+    monkeypatch.setattr(sys, "argv", ["setup.py"])
+    assert setup.main() == 0
+    assert not setup.CONFIG_FILE.exists()
+
+
+@pytest.mark.parametrize("token,responds", [(False, True), (True, False)])
+def test_client_setup_fails_without_token_or_server(
+        matrix_dir, no_docker, monkeypatch, token, responds):
+    monkeypatch.setattr(setup, "homeserver_responds", lambda *a, **k: responds)
+    if token:
+        setup.TOKEN_FILE.write_text("deadbeef")
+    setup.step_client(check_only=False)
+    assert setup._failed
+    assert not setup.CLIENT_MARKER.exists()
+
+
+@pytest.mark.parametrize("state", [None, "exited"])
+def test_container_left_alone_when_something_else_answers(no_docker, monkeypatch, state):
+    """Behind a tunnel, starting the local container means a port clash or
+    a second, divergent hive."""
+    monkeypatch.setattr(setup.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(setup, "container_state", lambda name: state)
+    monkeypatch.setattr(setup, "homeserver_responds", lambda *a, **k: True)
+    setup.step_container(check_only=False)
+
+
+def test_custom_endpoint_reaches_claude_settings(claude_home, monkeypatch):
+    setup.step_claude(False, None)
+    assert "HIVE_MATRIX_URL" not in json.loads(
+        install_claude.SETTINGS.read_text()).get("env", {})
+    monkeypatch.setattr(setup, "MATRIX_URL", "http://hive.example:8008")
+    setup.step_claude(False, None)
+    assert json.loads(install_claude.SETTINGS.read_text())["env"] == {
+        "HIVE_MATRIX_URL": "http://hive.example:8008"}
+    monkeypatch.delenv("HIVE_MATRIX_URL", raising=False)
+    assert setup._configured("HIVE_MATRIX_URL", "x") == "http://hive.example:8008"
+
+
+def test_tunnel_listens_on_loopback_only():
+    cmd = install_tunnel.ssh_command("venus")
+    assert cmd[cmd.index("-L") + 1] == "127.0.0.1:8008:127.0.0.1:8008"
+    assert cmd[-2:] == ["--", "venus"]
+    assert plistlib.loads(install_tunnel.plist("venus"))["ProgramArguments"] == cmd
+    assert " ".join(cmd) in install_tunnel.unit("venus")

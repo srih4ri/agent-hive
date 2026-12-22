@@ -105,7 +105,11 @@ class MatrixBackend:
         r = await self.http.request(method, f"/_matrix/client/v3{path}",
                                     json=body, headers=headers,
                                     **({"timeout": timeout} if timeout else {}))
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise MatrixError(f"{method} {path} -> {r.status_code}: "
+                              f"non-JSON response") from exc
         if r.status_code >= 400:
             if uia_ok and r.status_code == 401 and "session" in data:
                 return data

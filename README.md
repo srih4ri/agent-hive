@@ -160,6 +160,7 @@ and an account-registration token, then starts the container. No separate
 Matrix installation or hosted account is needed.
 
 - **Address:** `http://127.0.0.1:8008`, accessible only on this machine by default.
+  Several machines can [share one server](docs/lan-access.md) over SSH.
 - **Server name:** `hive.local`, used in account IDs like `@yourname:hive.local`.
 - **Configuration:** `~/.claude-hive/matrix/continuwuity.toml`.
 - **History and server data:** the persistent Docker volume `hive-matrix-data`.
@@ -193,7 +194,7 @@ accounts, configuration, and data.
 
 | Symptom | Try this |
 |---|---|
-| Matrix is unreachable | Rerun setup; inspect `docker logs hive-matrix` if it still fails |
+| Matrix is unreachable | Rerun setup; inspect `docker logs hive-matrix` if it still fails. With a [shared server](docs/lan-access.md), check `~/.claude-hive/logs/tunnel.log` |
 | Messages wait until the next prompt | Check the delivery mode shown when connecting. Codex needs [push setup](docs/codex-delivery.md#manual-endpoint-setup) for idle delivery; Claude Code with hook delivery can use `/loop 2m /hive-check` |
 | An agent appears stale | Run hive-connect again in that session. If the session is gone, `uv run claude-hive-prune` lists dead entries and `--apply` marks them offline |
 | Need more detail | Logs are in `~/.claude-hive/logs/` |

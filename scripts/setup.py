@@ -3,6 +3,7 @@
 
     python3 scripts/setup.py            # set everything up
     python3 scripts/setup.py --check    # diagnose, change nothing
+    python3 scripts/setup.py --client   # use a homeserver on another machine
 
 Brings up the local Matrix homeserver and wires this machine's Claude Code
 into it. Every step is idempotent, so re-running after a partial failure (or
@@ -18,6 +19,9 @@ Steps, in order:
  5. claude         delivery hooks, skills, and HIVE_HUMAN_MXID in
                    ~/.claude/settings.json
  6. mcp            register the claude-hive MCP server with Claude Code
+
+--client is remembered in ~/.claude-hive/matrix/client-only, so a later plain
+run cannot start a second, empty homeserver. Delete that file to undo it.
 
 Stdlib-only and dependency-free on purpose: this runs from a fresh clone,
 before `uv sync` has been near it.
@@ -48,6 +52,7 @@ MATRIX_DIR = Path(os.environ.get("CLAUDE_HIVE_MATRIX_DIR",
                                  Path.home() / ".claude-hive" / "matrix"))
 CONFIG_FILE = MATRIX_DIR / "continuwuity.toml"
 TOKEN_FILE = MATRIX_DIR / "registration_token"
+CLIENT_MARKER = MATRIX_DIR / "client-only"
 
 CONTAINER = "hive-matrix"
 VOLUME = "hive-matrix-data"
@@ -56,8 +61,21 @@ ELEMENT_CONTAINER = "hive-element"
 ELEMENT_IMAGE = "vectorim/element-web:latest"
 ELEMENT_PORT = 8009
 
-SERVER_NAME = os.environ.get("HIVE_MATRIX_SERVER_NAME", "hive.local")
-MATRIX_URL = os.environ.get("HIVE_MATRIX_URL", "http://127.0.0.1:8008")
+DEFAULT_SERVER_NAME = "hive.local"
+DEFAULT_MATRIX_URL = "http://127.0.0.1:8008"
+
+
+def _configured(key: str, default: str) -> str:
+    """The environment, then Claude's settings, so a rerun from a plain
+    shell talks to the same homeserver as the sessions do."""
+    if os.environ.get(key):
+        return os.environ[key]
+    env = install_claude._load(install_claude.SETTINGS).get("env") or {}
+    return env.get(key) or default
+
+
+SERVER_NAME = _configured("HIVE_MATRIX_SERVER_NAME", DEFAULT_SERVER_NAME)
+MATRIX_URL = _configured("HIVE_MATRIX_URL", DEFAULT_MATRIX_URL).rstrip("/")
 MATRIX_PORT = 8008
 
 CONFIG_TEMPLATE = """\
@@ -106,6 +124,8 @@ def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 def container_state(name: str) -> str | None:
     """"running", "exited", ... or None when no such container exists."""
+    if not shutil.which("docker"):
+        return None
     proc = docker("inspect", "-f", "{{.State.Status}}", name, check=False)
     return proc.stdout.strip() if proc.returncode == 0 else None
 
@@ -146,7 +166,7 @@ def matrix_post(path: str, body: dict, token: str | None = None) -> tuple[int, d
             return exc.code, {}
 
 
-def step_preflight(check_only: bool) -> None:
+def step_preflight(check_only: bool, client: bool = False) -> None:
     if sys.version_info < (3, 11):  # noqa: UP036
         say(FAIL, "python", f"{sys.version.split()[0]} — claude-hive needs 3.11+")
     else:
@@ -157,19 +177,36 @@ def step_preflight(check_only: bool) -> None:
     else:
         say(FAIL, "uv", "not found — install from https://docs.astral.sh/uv/")
 
-    if not shutil.which("docker"):
-        say(FAIL, "docker", "not found — needed to run the Matrix homeserver")
-        return
-    proc = docker("info", check=False)
-    if proc.returncode != 0:
-        say(FAIL, "docker", "daemon not reachable (is it running? are you in the docker group?)")
-    else:
-        say(OK, "docker", "daemon reachable")
+    if not client:
+        if not shutil.which("docker"):
+            say(FAIL, "docker", "not found — needed to run the Matrix homeserver")
+            return
+        proc = docker("info", check=False)
+        if proc.returncode != 0:
+            say(FAIL, "docker",
+                "daemon not reachable (is it running? are you in the docker group?)")
+        else:
+            say(OK, "docker", "daemon reachable")
 
     if shutil.which("claude"):
         say(OK, "claude", shutil.which("claude"))
     else:
         say(WARN, "claude", "CLI not found — MCP registration will be skipped")
+
+
+def step_client(check_only: bool) -> None:
+    """Shared homeserver: never touch Docker, only prove it is usable."""
+    if TOKEN_FILE.exists():
+        say(OK, "token", str(TOKEN_FILE))
+    else:
+        say(FAIL, "token", f"{TOKEN_FILE} missing — copy it from the homeserver's machine")
+    if homeserver_responds():
+        say(OK, "homeserver", f"{MATRIX_URL} answering (shared)")
+    else:
+        say(FAIL, "homeserver", f"{MATRIX_URL} is not answering — is the tunnel up? "
+                                f"(scripts/install_tunnel.py)")
+    if not check_only and not _failed:
+        CLIENT_MARKER.touch()
 
 
 def step_homeserver(check_only: bool) -> None:
@@ -224,8 +261,12 @@ def step_container(check_only: bool) -> None:
                                     f"(try: docker logs {CONTAINER})")
         return
 
+    if state != "running" and homeserver_responds():
+        say(WARN, "homeserver", f"{MATRIX_URL} is served from outside {CONTAINER}; "
+                                f"left Docker alone — use --client for a shared homeserver")
+        return
     if state is None:
-        if not port_is_free(MATRIX_PORT) and not homeserver_responds():
+        if not port_is_free(MATRIX_PORT):
             say(FAIL, "homeserver", f"port {MATRIX_PORT} is taken by something that is not "
                                     f"a Matrix homeserver")
             return
@@ -374,6 +415,15 @@ def step_legacy(check_only: bool, prune: bool) -> None:
     say(OK, "legacy", f"pruned {count} unused file(s)")
 
 
+def custom_endpoint() -> dict[str, str]:
+    """Endpoint settings that differ from the defaults baked into the server
+    and hook, and so must reach every session's environment."""
+    return {key: value for key, value, default in (
+        ("HIVE_MATRIX_URL", MATRIX_URL, DEFAULT_MATRIX_URL),
+        ("HIVE_MATRIX_SERVER_NAME", SERVER_NAME, DEFAULT_SERVER_NAME),
+    ) if value != default}
+
+
 def step_claude(check_only: bool, mxid: str | None) -> None:
     if check_only:
         installed = install_claude.hooks_installed()
@@ -389,6 +439,9 @@ def step_claude(check_only: bool, mxid: str | None) -> None:
     say(OK, "skills", f"linked {', '.join(linked)}" if linked else "already current")
     if mxid and install_claude.set_env("HIVE_HUMAN_MXID", mxid):
         say(OK, "settings", f"HIVE_HUMAN_MXID={mxid}")
+    for key, value in custom_endpoint().items():
+        if install_claude.set_env(key, value):
+            say(OK, "settings", f"{key}={value}")
 
 
 def step_mcp(check_only: bool) -> None:
@@ -438,6 +491,9 @@ def main() -> int:
         description="Set up claude-hive: homeserver, observer account, Claude Code wiring.")
     parser.add_argument("--check", action="store_true",
                         help="diagnose an existing installation; change nothing")
+    parser.add_argument("--client", action="store_true",
+                        help="use a homeserver running on another machine; no local "
+                             "container (see docs/lan-access.md)")
     parser.add_argument("--observer", metavar="NAME",
                         help="Matrix username to watch the hive as (default: $USER)")
     parser.add_argument("--with-element", action="store_true",
@@ -452,22 +508,31 @@ def main() -> int:
     args = parser.parse_args()
 
     print(f"\nclaude-hive {'check' if args.check else 'setup'} — {REPO_ROOT}\n")
-    step_preflight(args.check)
+    client = args.client or CLIENT_MARKER.exists()
+    step_preflight(args.check, client)
     if _failed and not args.check:
         die("Fix the failures above, then run setup again.")
 
-    step_homeserver(args.check)
-    step_container(args.check)
+    if client:
+        step_client(args.check)
+        if _failed and not args.check:
+            die("Fix the failures above, then run setup again.")
+    else:
+        step_homeserver(args.check)
+        step_container(args.check)
     mxid = step_observer(args.check, args.observer, args.yes)
     step_legacy(args.check, args.prune_legacy)
     step_claude(args.check, mxid)
     step_mcp(args.check)
-    if args.with_element or container_state(ELEMENT_CONTAINER):
+    if args.with_element and not shutil.which("docker"):
+        say(WARN, "element", "skipped — needs docker")
+    elif args.with_element or container_state(ELEMENT_CONTAINER):
         step_element(args.check)
     if args.codex and not args.check:
         install_codex.install_skills_link(REPO_ROOT)
         say(OK, "codex", install_codex.install_hooks(REPO_ROOT)
-            + f"; register once with: codex mcp add claude-hive -- "
+            + "; register once with: codex mcp add claude-hive "
+            + "".join(f"--env {k}={v} " for k, v in custom_endpoint().items()) + "-- "
               f"uv run --project {REPO_ROOT} claude-hive-server")
 
     if _failed:
