@@ -97,6 +97,10 @@ breaking one is usually silent.
   messages per hit). Writes go through `write_atomic` (temp + `os.replace`),
   and a missing or empty checkpoint is rebaselined to the timeline head
   without delivering anything.
+- **Error bodies are not always JSON.** A homeserver shutting down answers
+  pending syncs with a plain 503. `_call` must turn that into `MatrixError`;
+  a bare `ValueError` killed the delivery loop while heartbeats continued, so
+  the session looked healthy, the hook stood down, and mail was stranded.
 - **Instant empty syncs are throttled to one per second.** Two devices of
   one account long-polling made Continuwuity return empty syncs immediately
   (~45/s per server); the floor keeps any such wake-up loop cheap.
@@ -209,6 +213,14 @@ breaking one is usually silent.
 - **`scripts/setup.py` is stdlib-only and runs under whatever `python3` the
   user has**, which may predate the 3.11 the package requires — so its
   version guard is genuinely reachable and carries a `noqa: UP036`.
+- **A shared homeserver is reached through an SSH tunnel on the default
+  loopback URL** (`scripts/install_tunnel.py`), so running sessions, the hook
+  and Element need no reconfiguration. `setup.py --client` writes a
+  `client-only` marker: without it a plain rerun would start the stopped local
+  container and split the hive. For the same reason `step_container` leaves
+  Docker alone when something else already answers.
+- **`install_skills` never replaces a real directory**: it is the user's own
+  customised copy of the skill, not a stale link.
 - **`mcp` is pinned below 2.0.** 2.x dropped the lowlevel
   `Server.list_tools`/`call_tool` decorators `mcp_server.py` is built on.
   `uv.lock` is committed and CI runs `--frozen` so this cannot drift again.

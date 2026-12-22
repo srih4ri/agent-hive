@@ -117,6 +117,8 @@ def install_skills() -> list[str]:
         target = USER_SKILLS / skill_dir.name
         if target.is_symlink() and target.resolve() == skill_dir.resolve():
             continue
+        if target.is_dir() and not target.is_symlink():
+            continue
         if target.is_symlink() or target.exists():
             target.unlink()
         target.symlink_to(skill_dir)

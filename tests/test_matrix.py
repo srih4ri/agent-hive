@@ -1,8 +1,14 @@
 """Matrix backend pure-function tests."""
 from __future__ import annotations
 
+import asyncio
+
+import httpx
+import pytest
+
 from claude_hive.matrix import (
     MatrixBackend,
+    MatrixError,
     device_id_for_session,
     freshest_peer,
     localpart_for_agent,
@@ -76,3 +82,15 @@ def test_clear_hook_state_releases_only_own_ownership(tmp_path, monkeypatch):
     hook.write_atomic(owner, json.dumps({"session_id": "old-sess"}))
     old.clear_hook_state()
     assert not owner.exists()
+
+
+def test_non_json_error_is_a_matrix_error():
+    """A server shutting down answers pending syncs with a plain 503; any
+    other exception type escapes the delivery loop's retry and kills it."""
+    async def call():
+        transport = httpx.MockTransport(lambda request: httpx.Response(503, text="bye"))
+        async with httpx.AsyncClient(transport=transport, base_url="http://hive") as http:
+            await MatrixBackend(http, "sess")._call("GET", "/sync")
+
+    with pytest.raises(MatrixError, match="503"):
+        asyncio.run(call())
